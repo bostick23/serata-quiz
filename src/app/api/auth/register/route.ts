@@ -4,6 +4,7 @@ import { db } from "@/lib/firebase";
 import { usersCol, uniqueEmailsCol, verificationTokensCol } from "@/lib/firebase/collections";
 import { hashPassword } from "@/lib/auth/helpers";
 import { generateCode, sendVerificationEmail } from "@/lib/email";
+import { inCooldown, latestCodeCreatedAt } from "@/lib/auth/one-time-code";
 import { Timestamp } from "firebase-admin/firestore";
 
 const registerSchema = z.object({
@@ -11,9 +12,6 @@ const registerSchema = z.object({
   password: z.string().min(6, "La password deve avere almeno 6 caratteri"),
   displayName: z.string().min(2, "Il nome deve avere almeno 2 caratteri"),
 });
-
-// Minimum interval between re-sends: 2 minutes
-const RESEND_COOLDOWN_MS = 2 * 60 * 1000;
 
 export async function POST(request: Request) {
   try {
@@ -39,13 +37,9 @@ export async function POST(request: Request) {
       const existing = userDoc.data();
 
       if (existing && !existing.emailVerified) {
-        // Check rate limiting on recent token
-        const tokensSnap = await verificationTokensCol(userId).limit(1).get();
-        if (!tokensSnap.empty) {
-          const recentToken = tokensSnap.docs[0].data();
-          if (recentToken.createdAt.toDate() > new Date(Date.now() - RESEND_COOLDOWN_MS)) {
-            return NextResponse.json({ userId }, { status: 200 });
-          }
+        // Throttle re-sends: each code allows only a few guesses.
+        if (inCooldown(await latestCodeCreatedAt(verificationTokensCol(userId)), new Date())) {
+          return NextResponse.json({ userId }, { status: 200 });
         }
 
         // Re-send verification code

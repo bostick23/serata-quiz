@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { db } from "@/lib/firebase";
 import { usersCol, uniqueEmailsCol, passwordResetTokensCol } from "@/lib/firebase/collections";
 import { hashPassword } from "@/lib/auth/helpers";
+import { verifyOneTimeCode } from "@/lib/auth/one-time-code";
 
 const schema = z.object({
   email: z.string().email("Email non valida"),
@@ -35,37 +35,29 @@ export async function POST(request: Request) {
 
     const { userId } = emailDoc.data()!;
 
-    // Find matching token
-    const tokensSnap = await passwordResetTokensCol(userId)
-      .where("code", "==", code)
-      .limit(1)
-      .get();
-
-    if (tokensSnap.empty) {
+    // Wrong guesses are counted: after a few the code is burnt and a new one must be requested.
+    const check = await verifyOneTimeCode(passwordResetTokensCol(userId), code);
+    if (check.result === "expired") {
+      return NextResponse.json(
+        { error: "Codice scaduto. Richiedi un nuovo codice." },
+        { status: 400 }
+      );
+    }
+    if (check.result === "wrong" && check.burnt) {
+      return NextResponse.json(
+        { error: "Troppi tentativi errati. Richiedi un nuovo codice." },
+        { status: 400 }
+      );
+    }
+    if (check.result !== "ok") {
       return NextResponse.json(
         { error: "Codice non valido o scaduto" },
         { status: 400 }
       );
     }
 
-    const token = tokensSnap.docs[0].data();
-
-    if (token.expiresAt.toDate() < new Date()) {
-      return NextResponse.json(
-        { error: "Codice scaduto. Richiedi un nuovo codice." },
-        { status: 400 }
-      );
-    }
-
     const passwordHash = await hashPassword(newPassword);
-
     await usersCol().doc(userId).update({ passwordHash });
-
-    // Delete all reset tokens
-    const allTokens = await passwordResetTokensCol(userId).get();
-    const batch = db.batch();
-    allTokens.docs.forEach(doc => batch.delete(doc.ref));
-    await batch.commit();
 
     return NextResponse.json({ success: true });
   } catch (error) {

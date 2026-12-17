@@ -11,6 +11,8 @@ const joinCode = z
 
 export const joinCodePayloadSchema = z.object({ joinCode });
 
+export const handoffPayloadSchema = z.object({ joinCode, nextJoinCode: joinCode });
+
 export const joinPayloadSchema = z.object({
   joinCode,
   teamName: z

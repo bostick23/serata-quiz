@@ -10,10 +10,15 @@ import { MAX_JOIN_ATTEMPTS, retryDelayMs } from "@/lib/retry";
 
 interface Props {
   params: Promise<{ joinCode: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }
 
-export default function HostPage({ params }: Props) {
+export default function HostPage({ params, searchParams }: Props) {
   const { joinCode } = use(params);
+  // `?from=CODE`: this game follows CODE, whose teams are invited here once the host is connected (issue #15).
+  const fromParam = use(searchParams).from;
+  const previousJoinCode = typeof fromParam === "string" ? fromParam : null;
+  const handoffSentRef = useRef(false);
   const { socket, isConnected } = useSocket();
   const { gameState, deadline, error, answeredTeams } = useGameState(socket);
   const { seconds } = useCountdown(deadline ?? null);
@@ -112,6 +117,13 @@ export default function HostPage({ params }: Props) {
         if (cancelled) return;
         if (res.ok) {
           setLocalError(null);
+          if (previousJoinCode && !handoffSentRef.current) {
+            handoffSentRef.current = true;
+            // Best-effort: if it fails, the teams can still join with the new code.
+            socket.emit("game:handoff", { joinCode: previousJoinCode, nextJoinCode: joinCode }, ack => {
+              if (!ack.ok) console.warn("[Host] Invite to the previous game's teams refused:", ack.error);
+            });
+          }
           return;
         }
         if (res.code !== "server-error") {
@@ -133,7 +145,7 @@ export default function HostPage({ params }: Props) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [socket, isConnected, joinCode]);
+  }, [socket, isConnected, joinCode, previousJoinCode]);
 
   useEffect(() => {
     if (gameState.phase === "lobby") {
@@ -718,18 +730,31 @@ export default function HostPage({ params }: Props) {
               )}
 
               {allRevealed && (
-                <motion.button
+                <motion.div
                   initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ delay: 0.5 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    window.location.href = "/dashboard";
-                  }}
-                  className="mt-10 px-8 py-4 rounded-xl bg-gradient-to-r from-purple-600 to-pink-500 text-white font-bold text-lg shadow-lg hover:shadow-pink-500/25 hover:scale-[1.02] transition-all"
+                  className="mt-10 flex flex-col sm:flex-row gap-4"
                 >
-                  Torna alla Dashboard
-                </motion.button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.location.href = `/dashboard?next=${joinCode}`;
+                    }}
+                    className="px-8 py-4 rounded-xl bg-gradient-to-r from-purple-600 to-pink-500 text-white font-bold text-lg shadow-lg hover:shadow-pink-500/25 hover:scale-[1.02] transition-all"
+                  >
+                    Nuova partita con le stesse squadre
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.location.href = "/dashboard";
+                    }}
+                    className="px-8 py-4 rounded-xl border border-slate-600 text-slate-300 font-bold text-lg hover:bg-slate-800 transition-all"
+                  >
+                    Torna alla Dashboard
+                  </button>
+                </motion.div>
               )}
             </motion.div>
           );

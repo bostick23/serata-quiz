@@ -7,7 +7,14 @@ import { useCountdown } from "@/hooks/use-countdown";
 import { motion, AnimatePresence } from "framer-motion";
 import { getCategoryImage } from "@/lib/category-images";
 import { AdBanner } from "@/components/ad-banner";
-import { clearTeamSession, loadTeamSession, saveTeamSession } from "@/lib/team-session";
+import {
+  clearTeamCarryOver,
+  clearTeamSession,
+  loadTeamCarryOver,
+  loadTeamSession,
+  saveTeamCarryOver,
+  saveTeamSession,
+} from "@/lib/team-session";
 import { MAX_JOIN_ATTEMPTS, retryDelayMs } from "@/lib/retry";
 import type { JoinAck } from "@/types/socket-events";
 
@@ -20,7 +27,7 @@ const noopSubscribe = () => () => {};
 export default function PlayPage({ params }: Props) {
   const { joinCode } = use(params);
   const { socket, isConnected } = useSocket();
-  const { gameState, deadline, error, rankingsRevealed, setError } = useGameState(socket);
+  const { gameState, deadline, error, rankingsRevealed, nextJoinCode, setError } = useGameState(socket);
   const { seconds } = useCountdown(deadline ?? null);
 
   const [teamName, setTeamName] = useState("");
@@ -36,12 +43,18 @@ export default function PlayPage({ params }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Read on every render (cheap); the server snapshot keeps hydration consistent.
-  const hasStoredSession = useSyncExternalStore(noopSubscribe, () => loadTeamSession(joinCode) !== null, () => false);
+  // A team carried over from the previous game (issue #15) also joins automatically.
+  const hasStoredSession = useSyncExternalStore(
+    noopSubscribe,
+    () => loadTeamSession(joinCode) !== null || loadTeamCarryOver(joinCode) !== null,
+    () => false,
+  );
 
   // The chosen answer belongs to one question: a new question resets it without an effect.
   const selectedAnswer = answer && answer.gameQuestionId === gameState.question?.gameQuestionId ? answer.index : null;
 
   function applyJoinAck(res: JoinAck, fallbackName: string) {
+    clearTeamCarryOver(joinCode); // used once: from now on the team session takes over
     if (res.ok) {
       saveTeamSession(joinCode, { teamId: res.teamId, teamName: res.teamName, rejoinToken: res.rejoinToken });
       setMyTeamId(res.teamId);
@@ -68,7 +81,11 @@ export default function PlayPage({ params }: Props) {
     // Socket.io restored room membership and missed events by itself.
     if (socket.recovered && joined && !forced) return;
     const session = loadTeamSession(joinCode);
-    if (!session) return;
+    const carry = session ? null : loadTeamCarryOver(joinCode);
+    if (!session && !carry) return;
+    const payload = session
+      ? { joinCode, teamName: session.teamName, rejoinToken: session.rejoinToken }
+      : { joinCode, teamName: carry!.teamName, photoUrl: carry!.photoUrl };
 
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,10 +93,10 @@ export default function PlayPage({ params }: Props) {
       try {
         const res = await socket
           .timeout(10_000)
-          .emitWithAck("game:join", { joinCode, teamName: session.teamName, rejoinToken: session.rejoinToken });
+          .emitWithAck("game:join", payload);
         if (cancelled) return;
         if (res.ok || res.code !== "server-error") {
-          applyJoinAck(res, session.teamName);
+          applyJoinAck(res, payload.teamName);
           return;
         }
       } catch {
@@ -87,7 +104,7 @@ export default function PlayPage({ params }: Props) {
       }
       if (n + 1 >= MAX_JOIN_ATTEMPTS) {
         setJoined(false);
-        setTeamName(session.teamName);
+        setTeamName(payload.teamName);
         setRejoinFailed(true);
         return;
       }
@@ -152,8 +169,19 @@ export default function PlayPage({ params }: Props) {
 
   function handleJoinAsNewTeam() {
     clearTeamSession(joinCode);
+    clearTeamCarryOver(joinCode);
     setRejoinFailed(false);
     forceRender(n => n + 1);
+  }
+
+  /** Moves to the game the host launched next, keeping team name and photo (or not, to pick new ones). */
+  function goToNextGame(keepTeam: boolean) {
+    if (!nextJoinCode) return;
+    if (keepTeam && teamName.trim()) {
+      const myPhoto = gameState.teams.find(t => t.id === myTeamId)?.photoUrl ?? photoUrl;
+      saveTeamCarryOver(nextJoinCode, { teamName, photoUrl: myPhoto });
+    }
+    window.location.href = `/game/${nextJoinCode}/play`;
   }
 
   async function handleAnswer(chosenIndex: number) {
@@ -597,6 +625,31 @@ export default function PlayPage({ params }: Props) {
                   );
                 })}
               </div>
+            )}
+
+            {nextJoinCode && (
+              <motion.div
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="w-full max-w-sm mt-8 bg-slate-800 border border-purple-500/50 rounded-xl p-5 text-center"
+              >
+                <p className="text-white font-semibold mb-1">L&apos;host ha preparato una nuova partita!</p>
+                <p className="text-slate-400 text-sm mb-4">Volete restare in gioco con la stessa squadra?</p>
+                <button
+                  type="button"
+                  onClick={() => goToNextGame(true)}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-purple-600 to-pink-500 text-white font-bold shadow-lg"
+                >
+                  Gioca come «{teamName}»
+                </button>
+                <button
+                  type="button"
+                  onClick={() => goToNextGame(false)}
+                  className="mt-3 text-xs text-slate-400 underline hover:text-white"
+                >
+                  Entra con un&apos;altra squadra
+                </button>
+              </motion.div>
             )}
           </motion.div>
         )}

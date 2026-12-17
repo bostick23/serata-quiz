@@ -18,7 +18,9 @@ export interface ServerToClientEvents {
   "team:left": (data: { teamId: string; teamName: string }) => void;
   /** Sent to a connection whose team was taken over by another device. */
   "team:replaced": (data: { message: string }) => void;
-  "game:state": (data: GameState & { rankingsRevealed?: boolean }) => void;
+  "game:state": (data: GameState & { rankingsRevealed?: boolean; nextJoinCode?: string }) => void;
+  /** The host launched a new game: the teams of the finished one may move there. */
+  "game:next": (data: { joinCode: string }) => void;
   "question:category": (data: { category: string; questionNumber: number; totalQuestions: number; deadline: number }) => void;
   "question:show": (data: { question: QuestionData; phase: "read"; deadline: number }) => void;
   "question:answer-phase": (data: { deadline: number }) => void;
@@ -41,6 +43,7 @@ export interface ClientToServerEvents {
   "question:next": (data: { joinCode: string }, ack: (res: CommandAck) => void) => void;
   "answer:submit": (data: { joinCode: string; gameQuestionId: string; chosenIndex: number }, ack: (res: AnswerAck) => void) => void;
   "game:cancel": (data: { joinCode: string }) => void;
+  "game:handoff": (data: { joinCode: string; nextJoinCode: string }, ack: (res: CommandAck) => void) => void;
   "rankings:reveal-all": (data: { joinCode: string }) => void;
   "time:sync": (data: { clientTime: number }) => void;
   "game:request-state": (data: { joinCode: string }) => void;

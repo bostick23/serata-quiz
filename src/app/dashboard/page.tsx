@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, use } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -26,11 +26,20 @@ const statusLabels: Record<string, string> = {
   finished: "Terminata",
 };
 
-export default function DashboardPage() {
+interface Props {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}
+
+const JOIN_CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
+
+export default function DashboardPage({ searchParams }: Props) {
+  // `?next=CODE`: the host is launching a new game after CODE, whose teams will be invited to it (issue #15).
+  const nextParam = use(searchParams).next;
+  const previousJoinCode = typeof nextParam === "string" && JOIN_CODE_PATTERN.test(nextParam.toUpperCase()) ? nextParam.toUpperCase() : null;
   const { data: session, status } = useSession();
   const router = useRouter();
   const [games, setGames] = useState<Game[]>([]);
-  const [showForm, setShowForm] = useState(false);
+  const [showForm, setShowForm] = useState(previousJoinCode !== null);
   const [numQuestions, setNumQuestions] = useState(15);
   const [maxPerCategory, setMaxPerCategory] = useState(2);
   const [avoidRepeat, setAvoidRepeat] = useState(true);
@@ -112,7 +121,7 @@ export default function DashboardPage() {
         return;
       }
 
-      router.push(`/game/${data.joinCode}/host`);
+      router.push(previousJoinCode ? `/game/${data.joinCode}/host?from=${previousJoinCode}` : `/game/${data.joinCode}/host`);
     } catch {
       setError("Errore nella creazione della partita");
     } finally {
@@ -182,6 +191,12 @@ export default function DashboardPage() {
             >
               <div className="bg-slate-800 border border-slate-700 rounded-2xl p-6 shadow-xl">
                 <h2 className="text-xl font-semibold mb-4">Nuova Partita</h2>
+
+                {previousJoinCode && (
+                  <div className="bg-purple-500/10 border border-purple-500/40 text-purple-200 px-4 py-3 rounded-xl mb-4 text-sm">
+                    Le squadre della partita {previousJoinCode} riceveranno sul telefono l&apos;invito a entrare con lo stesso nome.
+                  </div>
+                )}
 
                 {error && (
                   <div className="bg-red-500/10 border border-red-500/50 text-red-400 px-4 py-3 rounded-xl mb-4 text-sm">

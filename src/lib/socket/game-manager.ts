@@ -20,7 +20,7 @@ import {
   type EngineTeam,
   type GameRuntime,
 } from "./game-engine";
-import { answerPayloadSchema, joinCodePayloadSchema, joinPayloadSchema, timeSyncPayloadSchema } from "./schemas";
+import { answerPayloadSchema, handoffPayloadSchema, joinCodePayloadSchema, joinPayloadSchema, timeSyncPayloadSchema } from "./schemas";
 import { ANSWER_TIME_MS, CATEGORY_TIME_MS, READ_TIME_MS } from "./events";
 import type { GameStore } from "./game-store";
 import type {
@@ -71,6 +71,8 @@ interface ActiveGame {
   timer: ReturnType<typeof setTimeout> | null;
   rankingsRevealed: boolean;
   lastActivity: number;
+  /** Join code of the game the host launched next, offered to this game's teams (in memory only). */
+  nextJoinCode: string | null;
 }
 
 const ERROR_GENERIC = "Errore del server, riprova tra qualche secondo.";
@@ -112,7 +114,11 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
   }
 
   function stateOf(game: ActiveGame) {
-    return { ...toPublicState(game.runtime, game.joinCode, game.language), rankingsRevealed: game.rankingsRevealed };
+    return {
+      ...toPublicState(game.runtime, game.joinCode, game.language),
+      rankingsRevealed: game.rankingsRevealed,
+      nextJoinCode: game.nextJoinCode ?? undefined,
+    };
   }
 
   function clearTimer(game: ActiveGame) {
@@ -213,6 +219,7 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
       timer: null,
       rankingsRevealed: stored.status === "finished",
       lastActivity: Date.now(),
+      nextJoinCode: null,
     };
   }
 
@@ -534,6 +541,36 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
       io.to(room).emit("game:cancelled", { message: "La partita è stata annullata dall'host." });
       io.in(room).socketsLeave(room);
       persist("cancel", () => store.deleteGame(game.gameId, game.joinCode));
+    }));
+
+    /**
+     * The host launched a new game after a finished one: its teams are invited to
+     * move to the new game keeping their name (and photo). Sent by the new game's host page.
+     */
+    socket.on("game:handoff", safe(socket, "game:handoff", async (raw: unknown, ack?: unknown) => {
+      const reply = (res: CommandAck) => {
+        if (typeof ack === "function") ack(res);
+        else if (!res.ok) socket.emit("error", { message: res.error });
+      };
+      const parsed = handoffPayloadSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.joinCode === parsed.data.nextJoinCode) return reply({ ok: false, error: ERROR_NOT_FOUND });
+      const { joinCode, nextJoinCode } = parsed.data;
+
+      const [previous, nextGame] = await Promise.all([getOrLoadGame(joinCode), getOrLoadGame(nextJoinCode)]);
+      if (!previous || !nextGame) return reply({ ok: false, error: ERROR_NOT_FOUND });
+      const userId = socket.data.userId;
+      if (!userId || userId !== previous.hostId || userId !== nextGame.hostId) {
+        return reply({ ok: false, error: "Solo l'host può comandare la partita." });
+      }
+      if (previous.runtime.phase !== "finished" || nextGame.runtime.phase !== "lobby") {
+        return reply({ ok: false, error: "Azione non disponibile in questo momento." });
+      }
+
+      previous.nextJoinCode = nextGame.joinCode;
+      touch(previous);
+      touch(nextGame);
+      reply({ ok: true });
+      io.to(roomOf(previous.joinCode)).emit("game:next", { joinCode: nextGame.joinCode });
     }));
 
     socket.on("rankings:reveal-all", safe(socket, "rankings:reveal-all", (raw: unknown) => {

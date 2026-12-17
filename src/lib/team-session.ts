@@ -51,3 +51,53 @@ export function clearTeamSession(joinCode: string): void {
     // ignore
   }
 }
+
+/**
+ * Team carried over to the next game the host launched: name and photo the
+ * player's device uses to join the new game automatically (issue #15).
+ */
+export interface TeamCarryOver {
+  teamName: string;
+  photoUrl: string | null;
+}
+
+export function teamCarryOverKey(joinCode: string): string {
+  return `serata-quiz:carry:${joinCode.toUpperCase()}`;
+}
+
+export function parseTeamCarryOver(raw: string | null): TeamCarryOver | null {
+  if (!raw) return null;
+  try {
+    const data = JSON.parse(raw) as Partial<TeamCarryOver>;
+    if (typeof data.teamName === "string" && data.teamName.trim() !== "") {
+      return { teamName: data.teamName, photoUrl: typeof data.photoUrl === "string" ? data.photoUrl : null };
+    }
+  } catch {
+    // corrupted value: treat as absent
+  }
+  return null;
+}
+
+export function loadTeamCarryOver(joinCode: string): TeamCarryOver | null {
+  try {
+    return parseTeamCarryOver(window.localStorage.getItem(teamCarryOverKey(joinCode)));
+  } catch {
+    return null;
+  }
+}
+
+export function saveTeamCarryOver(joinCode: string, carry: TeamCarryOver): void {
+  try {
+    window.localStorage.setItem(teamCarryOverKey(joinCode), JSON.stringify(carry));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearTeamCarryOver(joinCode: string): void {
+  try {
+    window.localStorage.removeItem(teamCarryOverKey(joinCode));
+  } catch {
+    // ignore
+  }
+}

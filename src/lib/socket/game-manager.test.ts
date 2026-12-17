@@ -377,6 +377,63 @@ describe("game manager (socket integration)", () => {
     expect(withOldToken).toMatchObject({ ok: false, code: "name-taken" });
   });
 
+  describe("handoff to the next game (issue #15)", () => {
+    const NEXT_CODE = "NEXT234";
+
+    async function finishedGameWithTeam() {
+      store.games.set(NEXT_CODE, seedGame({ gameId: "game2" }));
+      const hostSocket = await host();
+      const player = await client();
+      const ack = await join(player, "I Pirati");
+      if (!ack.ok) throw new Error("join failed");
+      hostSocket.emit("game:start", { joinCode: JOIN_CODE });
+      for (let q = 0; q < 2; q++) {
+        await next(hostSocket, "question:results", 2000);
+        hostSocket.emit("question:next", { joinCode: JOIN_CODE });
+      }
+      await next(player, "game:finished");
+      return { hostSocket, player };
+    }
+
+    it("invites the finished game's teams to the next game and remembers it for late reconnections", async () => {
+      const { player } = await finishedGameWithTeam();
+      const newHost = await client("host-user");
+      const invited = next<{ joinCode: string }>(player, "game:next");
+
+      const ack = await newHost.timeout(1500).emitWithAck("game:handoff", { joinCode: JOIN_CODE, nextJoinCode: NEXT_CODE });
+
+      expect(ack).toEqual({ ok: true });
+      expect(await invited).toEqual({ joinCode: NEXT_CODE });
+      const state = await requestState(player);
+      expect((state as { nextJoinCode?: string }).nextJoinCode).toBe(NEXT_CODE);
+
+      const moved = await player.timeout(1500).emitWithAck("game:join", { joinCode: NEXT_CODE, teamName: "I Pirati" });
+      expect(moved).toMatchObject({ ok: true, teamName: "I Pirati" });
+    });
+
+    it("refuses the handoff from someone who is not the host of both games", async () => {
+      const { player } = await finishedGameWithTeam();
+      store.games.set("OTHER234", seedGame({ gameId: "game3", hostId: "someone-else" }));
+      const intruder = await client("someone-else");
+      const silent = nothing(player, "game:next");
+
+      const ack = await intruder.timeout(1500).emitWithAck("game:handoff", { joinCode: JOIN_CODE, nextJoinCode: "OTHER234" });
+
+      expect(ack.ok).toBe(false);
+      expect(await silent).toBe(true);
+    });
+
+    it("refuses the handoff while the previous game is still running", async () => {
+      store.games.set(NEXT_CODE, seedGame({ gameId: "game2" }));
+      await host();
+      await join(await client(), "A");
+
+      const ack = await (await client("host-user")).timeout(1500).emitWithAck("game:handoff", { joinCode: JOIN_CODE, nextJoinCode: NEXT_CODE });
+
+      expect(ack.ok).toBe(false);
+    });
+  });
+
   it("removes abandoned games during the sweep", async () => {
     const player = await client();
     await join(player, "A");

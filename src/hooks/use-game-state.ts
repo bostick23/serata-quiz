@@ -28,6 +28,7 @@ export function useGameState(socket: TypedSocket | null) {
   const [error, setError] = useState<string | null>(null);
   const [answeredTeams, setAnsweredTeams] = useState<Set<string>>(new Set());
   const [rankingsRevealed, setRankingsRevealed] = useState(false);
+  const [nextJoinCode, setNextJoinCode] = useState<string | null>(null);
 
   useEffect(() => {
     if (!socket) return;
@@ -38,6 +39,7 @@ export function useGameState(socket: TypedSocket | null) {
         setDeadline(state.deadline ? toLocalDeadline(state.deadline) : null);
         setAnsweredTeams(new Set(state.answeredTeamIds ?? []));
         setRankingsRevealed(state.rankingsRevealed ?? false);
+        setNextJoinCode(state.nextJoinCode ?? null);
         setError(null);
       },
       "team:joined": ({ team }) => {
@@ -79,6 +81,9 @@ export function useGameState(socket: TypedSocket | null) {
         setDeadline(null);
         preloadCategoryImage(nextCategory);
       },
+      "game:next": ({ joinCode }) => {
+        setNextJoinCode(joinCode);
+      },
       "game:finished": ({ rankings }) => {
         setGameState(prev => ({ ...prev, phase: "finished", rankings }));
         setDeadline(null);
@@ -105,7 +110,7 @@ export function useGameState(socket: TypedSocket | null) {
     };
   }, [socket]);
 
-  return { gameState, deadline, error, answeredTeams, rankingsRevealed, setError };
+  return { gameState, deadline, error, answeredTeams, rankingsRevealed, nextJoinCode, setError };
 }
 
 function upsertTeam(teams: TeamInfo[], team: TeamInfo): TeamInfo[] {

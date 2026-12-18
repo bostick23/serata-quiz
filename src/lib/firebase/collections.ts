@@ -16,12 +16,16 @@ export interface VerificationTokenDoc {
   code: string;
   expiresAt: Timestamp;
   createdAt: Timestamp;
+  /** Wrong guesses so far (see lib/auth/one-time-code). */
+  attempts?: number;
 }
 
 export interface PasswordResetTokenDoc {
   code: string;
   expiresAt: Timestamp;
   createdAt: Timestamp;
+  /** Wrong guesses so far (see lib/auth/one-time-code). */
+  attempts?: number;
 }
 
 export interface QuestionDoc {

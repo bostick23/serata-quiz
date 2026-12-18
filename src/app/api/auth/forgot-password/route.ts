@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "@/lib/firebase";
 import { usersCol, uniqueEmailsCol, passwordResetTokensCol } from "@/lib/firebase/collections";
 import { generateCode, sendPasswordResetEmail } from "@/lib/email";
+import { inCooldown, latestCodeCreatedAt } from "@/lib/auth/one-time-code";
 import { Timestamp } from "firebase-admin/firestore";
 
 const schema = z.object({
@@ -36,6 +37,12 @@ export async function POST(request: Request) {
     const user = userDoc.data();
 
     if (!user || !user.emailVerified) {
+      return NextResponse.json({ success: true });
+    }
+
+    // One code at a time: each code allows only a few guesses, so requests must be throttled too.
+    // Same answer as success, to avoid revealing anything about the account.
+    if (inCooldown(await latestCodeCreatedAt(passwordResetTokensCol(userId)), new Date())) {
       return NextResponse.json({ success: true });
     }
 

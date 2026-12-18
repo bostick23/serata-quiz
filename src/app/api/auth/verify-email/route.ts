@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { db } from "@/lib/firebase";
 import { usersCol, verificationTokensCol } from "@/lib/firebase/collections";
+import { verifyOneTimeCode } from "@/lib/auth/one-time-code";
 
 const schema = z.object({
   userId: z.string().min(1),
@@ -22,35 +22,28 @@ export async function POST(request: Request) {
 
     const { userId, code } = parsed.data;
 
-    // Find matching token
-    const tokensSnap = await verificationTokensCol(userId)
-      .where("code", "==", code)
-      .limit(1)
-      .get();
-
-    if (tokensSnap.empty) {
+    // Wrong guesses are counted: after a few the code is burnt and a new one must be requested.
+    const check = await verifyOneTimeCode(verificationTokensCol(userId), code);
+    if (check.result === "expired") {
+      return NextResponse.json(
+        { error: "Codice scaduto. Richiedi un nuovo codice nella pagina di registrazione." },
+        { status: 400 }
+      );
+    }
+    if (check.result === "wrong" && check.burnt) {
+      return NextResponse.json(
+        { error: "Troppi tentativi errati. Richiedi un nuovo codice nella pagina di registrazione." },
+        { status: 400 }
+      );
+    }
+    if (check.result !== "ok") {
       return NextResponse.json(
         { error: "Codice non valido" },
         { status: 400 }
       );
     }
 
-    const token = tokensSnap.docs[0].data();
-
-    if (token.expiresAt.toDate() < new Date()) {
-      return NextResponse.json(
-        { error: "Codice scaduto. Richiedi un nuovo codice nella pagina di registrazione." },
-        { status: 400 }
-      );
-    }
-
-    // Mark email as verified and delete all tokens
     await usersCol().doc(userId).update({ emailVerified: true });
-
-    const allTokens = await verificationTokensCol(userId).get();
-    const batch = db.batch();
-    allTokens.docs.forEach(doc => batch.delete(doc.ref));
-    await batch.commit();
 
     return NextResponse.json({ success: true });
   } catch (error) {

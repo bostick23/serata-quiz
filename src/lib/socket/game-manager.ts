@@ -75,6 +75,8 @@ export const DEFAULT_LIMITS = {
 
 export interface GameManager {
   activeGameCount(): number;
+  /** Open Socket.io connections (phones and host screens); used to avoid deploying during a game. */
+  connectionCount(): number;
   sweep(now?: number): number;
   /** Stops timers and waits (bounded) for pending writes; call before closing the server. */
   shutdown(): Promise<void>;
@@ -695,6 +697,7 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
 
   return {
     activeGameCount: () => activeGames.size,
+    connectionCount: () => io.engine.clientsCount,
     sweep,
     async shutdown() {
       if (sweepTimer) clearInterval(sweepTimer);

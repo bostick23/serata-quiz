@@ -54,6 +54,7 @@ scripts/setup-cloud-run.sh
 Lo script abilita le API e crea:
 - il repository delle immagini, con pulizia automatica che tiene le ultime 2;
 - un service account con il solo ruolo `roles/datastore.user`;
+- un service account `serata-quiz-deploy` per il deploy automatico (vedi sotto);
 - i secret `serata-auth-secret` e `serata-smtp-pass` in Secret Manager.
 
 ### Deploy
@@ -67,6 +68,26 @@ scripts/deploy-cloud-run.sh
 Lo script costruisce l'immagine con Cloud Build (`cloudbuild.yaml`, `Dockerfile`) e la pubblica su Cloud Run.
 Al primo deploy imposta `NEXTAUTH_URL` sull'URL del servizio. Con un dominio personalizzato passa `APP_URL=https://...`.
 Gli ID AdSense (`NEXT_PUBLIC_ADSENSE_*`) vanno passati allo script, perché finiscono nel bundle in fase di build.
+
+### Deploy automatico a ogni merge su `main`
+
+Un trigger di Cloud Build esegue `cloudbuild-deploy.yaml` a ogni push su `main`: costruisce l'immagine (taggata con il commit) e la pubblica con le stesse impostazioni dello script.
+Prima del build controlla `/api/health`: **se ci sono telefoni o schermi host connessi si ferma**, per non spezzare una serata in corso.
+Variabili d'ambiente e secret già presenti sul servizio (`NEXTAUTH_URL`, `SMTP_*`, `AUTH_SECRET`) restano invariati.
+
+Configurazione (una volta, dalla console):
+
+1. Rilancia `scripts/setup-cloud-run.sh` (è idempotente): crea il service account `serata-quiz-deploy` con i soli permessi per il deploy.
+2. *Cloud Build → Repository* → collega GitHub nella region del servizio (es. `europe-west1`), installa l'app Google Cloud Build sul repo `serata-quiz` e collegalo.
+3. *Cloud Build → Trigger → Crea trigger*:
+   - region: la stessa del passo 2; evento: **push su un ramo**, ramo `^main$`;
+   - configurazione: **file di configurazione Cloud Build**, percorso `cloudbuild-deploy.yaml`;
+   - variabili di sostituzione: `_ADSENSE_CLIENT_ID` e `_ADSENSE_SLOT_ID` (gli ID AdSense; senza, i banner spariscono); `_REGION` solo se non è `europe-west1`;
+   - service account: `serata-quiz-deploy@<id-progetto>.iam.gserviceaccount.com`.
+4. Prova con **Esegui** sul trigger e controlla il risultato in *Cloud Build → Cronologia*.
+
+Se il controllo blocca un deploy, rilancia il build dalla cronologia a serata finita, oppure esegui il trigger con `_FORCE_DEPLOY=true`.
+Cloud Build non manda email per i build falliti: dai un'occhiata alla cronologia dopo un merge.
 
 ### Impostazioni del servizio (e perché)
 
@@ -82,7 +103,7 @@ Gli ID AdSense (`NEXT_PUBLIC_ADSENSE_*`) vanno passati allo script, perché fini
 
 - **Non fare deploy durante una serata.** Cloud Run lascia le connessioni aperte sulla vecchia revisione e manda le nuove alla nuova: la partita in corso si dividerebbe tra due istanze.
 - Il primo accesso dopo un periodo di inattività richiede qualche secondo (avvio a freddo): apri la pagina host un paio di minuti prima della serata.
-- **Health check:** `GET /api/health` restituisce `{ ok, uptime, activeGames }`. Non usare `/healthz`: Cloud Run riserva alcuni path che finiscono in "z".
+- **Health check:** `GET /api/health` restituisce `{ ok, uptime, activeGames, connections }`. Non usare `/healthz`: Cloud Run riserva alcuni path che finiscono in "z".
 - **Riavvii:** su `SIGTERM` il server avvisa i client, completa le scritture in sospeso e chiude.
   Le partite riprendono dalla schermata risultati, e i giocatori rientrano nella squadra con il token salvato sul telefono.
 - Gli indici Firestore richiesti sono quelli già usati dalla dashboard (`games`: `hostId` + `createdAt desc`).

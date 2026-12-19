@@ -27,7 +27,7 @@ app.prepare().then(async () => {
     // Not "/healthz": Cloud Run reserves some paths ending in "z".
     if (req.url?.split("?")[0] === "/api/health") {
       res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-      res.end(JSON.stringify({ ok: true, uptime: Math.round(process.uptime()), activeGames: getGameManager()?.activeGameCount() ?? 0 }));
+      res.end(JSON.stringify({ ok: true, uptime: Math.round(process.uptime()), activeGames: getGameManager()?.activeGameCount() ?? 0, connections: getGameManager()?.connectionCount() ?? 0 }));
       return;
     }
     handle(req, res);

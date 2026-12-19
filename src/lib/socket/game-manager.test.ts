@@ -319,6 +319,16 @@ describe("game manager (socket integration)", () => {
     expect(retried.ok).toBe(true);
   });
 
+  it("counts open connections (used by the deploy guard)", async () => {
+    const player = await client();
+    await client();
+    await wait(20);
+    expect(manager.connectionCount()).toBe(2);
+    player.disconnect();
+    await wait(50);
+    expect(manager.connectionCount()).toBe(1);
+  });
+
   it("rejects invalid payloads without crashing", async () => {
     const player = await client();
     const ack = await player.timeout(1500).emitWithAck("game:join", { joinCode: 42, teamName: null });

@@ -15,12 +15,14 @@ PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)
 REGION="${REGION:-europe-west1}"
 REPOSITORY="${REPOSITORY:-serata-quiz}"
 RUNTIME_SA_NAME="${RUNTIME_SA_NAME:-serata-quiz-run}"
+DEPLOY_SA_NAME="${DEPLOY_SA_NAME:-serata-quiz-deploy}"
 
 if [[ -z "$PROJECT_ID" ]]; then
   echo "Set PROJECT_ID to the Firebase project id" >&2
   exit 1
 fi
 RUNTIME_SA="${RUNTIME_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+DEPLOY_SA="${DEPLOY_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 gcloud config set project "$PROJECT_ID" >/dev/null
 
 echo "==> Enabling APIs (the project must be on the Blaze plan / have billing enabled)"
@@ -75,6 +77,19 @@ fi
 if [[ -n "${SMTP_PASS:-}" ]]; then
   put_secret serata-smtp-pass "$SMTP_PASS"
 fi
+
+echo "==> Deploy service account $DEPLOY_SA (used by the Cloud Build trigger on main)"
+if ! gcloud iam service-accounts describe "$DEPLOY_SA" >/dev/null 2>&1; then
+  gcloud iam service-accounts create "$DEPLOY_SA_NAME" --display-name="Serata Quiz (deploy da Cloud Build)"
+fi
+# run.admin: deploy and keep the service public (--allow-unauthenticated sets its IAM policy).
+for role in roles/run.admin roles/artifactregistry.writer roles/logging.logWriter; do
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:${DEPLOY_SA}" --role="$role" --condition=None >/dev/null
+done
+# Lets the deployer run the service as the runtime account, and nothing more.
+gcloud iam service-accounts add-iam-policy-binding "$RUNTIME_SA" \
+  --member="serviceAccount:${DEPLOY_SA}" --role="roles/iam.serviceAccountUser" >/dev/null
 
 echo
 echo "Setup complete. Next: PROJECT_ID=$PROJECT_ID REGION=$REGION scripts/deploy-cloud-run.sh"

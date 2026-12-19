@@ -15,3 +15,4 @@ scripts
 **/*.test.ts
 vitest.config.ts
 public/uploads
+cloudbuild-deploy.yaml

@@ -10,6 +10,12 @@ export interface UserDoc {
   role: "host" | "admin";
   emailVerified: boolean;
   createdAt: Timestamp;
+  /** Bumped to revoke every existing session (see lib/auth/session-version). Absent = 0. */
+  sessionVersion?: number;
+  /** Consecutive wrong passwords since the last successful login. */
+  failedLogins?: number;
+  /** Login refused until this time after too many wrong passwords. */
+  lockedUntil?: Timestamp | null;
 }
 
 export interface VerificationTokenDoc {
@@ -18,6 +24,9 @@ export interface VerificationTokenDoc {
   createdAt: Timestamp;
   /** Wrong guesses so far (see lib/auth/one-time-code). */
   attempts?: number;
+  /** Credentials chosen by the registration that sent this code, applied when it is verified. */
+  passwordHash?: string;
+  displayName?: string;
 }
 
 export interface PasswordResetTokenDoc {

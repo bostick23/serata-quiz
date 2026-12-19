@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { randomInt } from "crypto";
+import { encode } from "html-entities";
 
 function createTransport() {
   const host = process.env.SMTP_HOST;
@@ -32,7 +33,7 @@ export async function sendVerificationEmail(to: string, displayName: string, cod
     html: `
       <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
         <h2 style="color:#7c3aed">Serata Quiz</h2>
-        <p>Ciao <strong>${displayName}</strong>,</p>
+        <p>Ciao <strong>${encode(displayName)}</strong>,</p>
         <p>Ecco il tuo codice di verifica email:</p>
         <div style="font-size:2rem;font-weight:bold;letter-spacing:.3rem;text-align:center;padding:16px;background:#f3f4f6;border-radius:8px;margin:16px 0">
           ${code}

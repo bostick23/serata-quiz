@@ -1,0 +1,85 @@
+# Continuous deployment: build and deploy to Cloud Run on every push to main.
+# Run by a Cloud Build trigger (see README, "Deploy automatico"); scripts/deploy-cloud-run.sh
+# stays available for manual deploys. The Cloud Run flags mirror that script: keep them in sync.
+#
+# Trigger substitutions (set them on the trigger, not here):
+#   _REGION, _SERVICE, _REPOSITORY, _RUNTIME_SA_NAME   defaults below
+#   _ADSENSE_CLIENT_ID, _ADSENSE_SLOT_ID               inlined in the browser bundle at build time
+#   _FORCE_DEPLOY                                      "true" skips the live-game guard
+# Env vars and secrets already on the service (NEXTAUTH_URL, SMTP_*, AUTH_SECRET) are kept as they are.
+substitutions:
+  _REGION: europe-west1
+  _SERVICE: serata-quiz
+  _REPOSITORY: serata-quiz
+  _RUNTIME_SA_NAME: serata-quiz-run
+  _ADSENSE_CLIENT_ID: ""
+  _ADSENSE_SLOT_ID: ""
+  _FORCE_DEPLOY: "false"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1800s
+
+steps:
+  # 1. Never split a live game: Cloud Run would keep open connections on the old revision
+  #    and send new ones to the new revision. Stop if any phone or host screen is connected.
+  - id: live-game-guard
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        set -euo pipefail
+        if [[ "${_FORCE_DEPLOY}" == "true" ]]; then echo "Guard skipped (_FORCE_DEPLOY=true)"; exit 0; fi
+        url="$$(gcloud run services describe ${_SERVICE} --region=${_REGION} --format='value(status.url)' 2>/dev/null || true)"
+        if [[ -z "$$url" ]]; then echo "Service not deployed yet: nothing to protect"; exit 0; fi
+        health="$$(curl -fsS --max-time 60 "$$url/api/health" || true)"
+        echo "Health: $${health:-unreachable}"
+        connections="$$(printf '%s' "$$health" | sed -n 's/.*"connections":\([0-9]*\).*/\1/p')"
+        if [[ -n "$$connections" && "$$connections" -gt 0 ]]; then
+          echo "ERROR: $$connections open connection(s): a game may be in progress."
+          echo "Re-run the build when the evening is over, or run the trigger with _FORCE_DEPLOY=true."
+          exit 1
+        fi
+
+  # 2. Build and push the image, tagged with the commit (SHORT_SHA exists only in triggered builds).
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --tag=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}
+      - --build-arg=NEXT_PUBLIC_ADSENSE_CLIENT_ID=${_ADSENSE_CLIENT_ID}
+      - --build-arg=NEXT_PUBLIC_ADSENSE_SLOT_ID=${_ADSENSE_SLOT_ID}
+      - .
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}"]
+
+  # 3. Deploy with the same settings as scripts/deploy-cloud-run.sh.
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --region=${_REGION}
+      - --image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}
+      - --service-account=${_RUNTIME_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com
+      - --allow-unauthenticated
+      - --port=8080
+      - --cpu=1
+      - --memory=512Mi
+      - --cpu-boost
+      - --cpu-throttling
+      - --min-instances=0
+      - --max-instances=1
+      - --concurrency=1000
+      - --timeout=3600
+      - --session-affinity
+      - --update-env-vars=AUTH_TRUST_HOST=true
+
+images:
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPOSITORY}/${_SERVICE}:${SHORT_SHA}

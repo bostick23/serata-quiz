@@ -49,13 +49,13 @@ export function inCooldown(createdAt: Date | null, now: Date): boolean {
  * A correct guess deletes every code of the user; after the last allowed wrong guess the code is refused,
  * so a new one has to be requested (and requests are throttled by the resend cooldown).
  */
-export async function verifyOneTimeCode(
-  col: FirebaseFirestore.CollectionReference<OneTimeCodeDoc>,
+export async function verifyOneTimeCode<T extends OneTimeCodeDoc>(
+  col: FirebaseFirestore.CollectionReference<T>,
   guess: string,
-): Promise<CodeCheck> {
+): Promise<CodeCheck & { token?: T }> {
   return db.runTransaction(async tx => {
     const snap = await tx.get(col);
-    const latest = snap.docs.reduce<FirebaseFirestore.QueryDocumentSnapshot<OneTimeCodeDoc> | null>(
+    const latest = snap.docs.reduce<FirebaseFirestore.QueryDocumentSnapshot<T> | null>(
       (best, doc) => (!best || doc.data().createdAt.toMillis() > best.data().createdAt.toMillis() ? doc : best),
       null,
     );
@@ -64,9 +64,10 @@ export async function verifyOneTimeCode(
 
     if (check.result === "ok") {
       snap.docs.forEach(doc => tx.delete(doc.ref));
+      return { ...check, token: data };
     } else if (check.result === "wrong" && latest) {
       // A burnt code is kept (and refused) rather than deleted, so the resend cooldown still counts from it.
-      tx.update(latest.ref, { attempts: check.attempts });
+      tx.update(latest.ref, { attempts: check.attempts } as FirebaseFirestore.UpdateData<T>);
     }
     return check;
   });

@@ -11,7 +11,6 @@ type Step = "form" | "verify";
 export default function RegisterPage() {
   const router = useRouter();
   const [step, setStep] = useState<Step>("form");
-  const [userId, setUserId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -38,7 +37,6 @@ export default function RegisterPage() {
         return;
       }
 
-      setUserId(data.userId);
       setStep("verify");
     } catch {
       setError("Errore durante la registrazione");
@@ -56,7 +54,7 @@ export default function RegisterPage() {
       const res = await fetch("/api/auth/verify-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId, code }),
+        body: JSON.stringify({ email, code }),
       });
 
       const data = await res.json();
@@ -118,6 +116,7 @@ export default function RegisterPage() {
                   </label>
                   <input
                     id="displayName"
+                    maxLength={50}
                     type="text"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
@@ -152,9 +151,9 @@ export default function RegisterPage() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
-                    minLength={6}
+                    minLength={8}
                     className="w-full px-4 py-3 rounded-xl bg-slate-700 border border-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-all"
-                    placeholder="Minimo 6 caratteri"
+                    placeholder="Minimo 8 caratteri"
                   />
                 </div>
 

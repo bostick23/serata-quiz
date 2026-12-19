@@ -3,15 +3,22 @@ import { z } from "zod";
 import { usersCol, uniqueEmailsCol, passwordResetTokensCol } from "@/lib/firebase/collections";
 import { hashPassword } from "@/lib/auth/helpers";
 import { verifyOneTimeCode } from "@/lib/auth/one-time-code";
+import { invalidateSessionUsers } from "@/lib/auth/session-version";
+import { emailSchema, passwordSchema } from "@/lib/auth/validation";
+import { authRateLimiter, tooManyRequests } from "@/lib/auth/rate-limits";
+import { clientIp } from "@/lib/rate-limit";
+import { FieldValue } from "firebase-admin/firestore";
 
 const schema = z.object({
-  email: z.string().email("Email non valida"),
+  email: emailSchema,
   code: z.string().length(6),
-  newPassword: z.string().min(6, "La password deve avere almeno 6 caratteri"),
+  newPassword: passwordSchema,
 });
 
 export async function POST(request: Request) {
   try {
+    if (!authRateLimiter.hit(`reset:${clientIp(request.headers)}`)) return tooManyRequests();
+
     const body = await request.json();
     const parsed = schema.safeParse(body);
 
@@ -22,8 +29,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { email: rawEmail, code, newPassword } = parsed.data;
-    const email = rawEmail.toLowerCase().trim();
+    const { email, code, newPassword } = parsed.data;
 
     const emailDoc = await uniqueEmailsCol().doc(email).get();
     if (!emailDoc.exists) {
@@ -57,7 +63,14 @@ export async function POST(request: Request) {
     }
 
     const passwordHash = await hashPassword(newPassword);
-    await usersCol().doc(userId).update({ passwordHash });
+    // A new password signs out every existing session (and lifts a login lockout).
+    await usersCol().doc(userId).update({
+      passwordHash,
+      sessionVersion: FieldValue.increment(1),
+      failedLogins: 0,
+      lockedUntil: null,
+    });
+    invalidateSessionUsers();
 
     return NextResponse.json({ success: true });
   } catch (error) {

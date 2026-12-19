@@ -1,6 +1,6 @@
 import { GameState, QuestionData, RankingEntry, TeamInfo } from "./game";
 
-export type JoinErrorCode = "invalid" | "not-found" | "finished" | "name-taken" | "server-error";
+export type JoinErrorCode = "invalid" | "not-found" | "finished" | "name-taken" | "full" | "server-error";
 
 export type JoinAck =
   | { ok: true; teamId: string; teamName: string; rejoinToken: string }

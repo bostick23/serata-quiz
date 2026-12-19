@@ -4,14 +4,19 @@ import { db } from "@/lib/firebase";
 import { usersCol, uniqueEmailsCol, passwordResetTokensCol } from "@/lib/firebase/collections";
 import { generateCode, sendPasswordResetEmail } from "@/lib/email";
 import { inCooldown, latestCodeCreatedAt } from "@/lib/auth/one-time-code";
+import { emailSchema } from "@/lib/auth/validation";
+import { authRateLimiter, tooManyRequests } from "@/lib/auth/rate-limits";
+import { clientIp } from "@/lib/rate-limit";
 import { Timestamp } from "firebase-admin/firestore";
 
 const schema = z.object({
-  email: z.string().email("Email non valida"),
+  email: emailSchema,
 });
 
 export async function POST(request: Request) {
   try {
+    if (!authRateLimiter.hit(`forgot:${clientIp(request.headers)}`)) return tooManyRequests();
+
     const body = await request.json();
     const parsed = schema.safeParse(body);
 
@@ -22,7 +27,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const email = parsed.data.email.toLowerCase().trim();
+    const email = parsed.data.email;
 
     // Look up user via uniqueEmails
     const emailDoc = await uniqueEmailsCol().doc(email).get();

@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createServer, type Server as HttpServer } from "http";
 import type { AddressInfo } from "net";
 import { Server } from "socket.io";
 import { io as connect, type Socket as ClientSocket, type ManagerOptions, type SocketOptions } from "socket.io-client";
-import { createGameManager, type GameIO, type GameManager } from "./game-manager";
+import { createGameManager, type GameIO, type GameManager, type GameManagerDeps } from "./game-manager";
 import type { GameStore, StoredGame, StoredAnswer } from "./game-store";
 import type { ClientToServerEvents, JoinAck, ServerToClientEvents, SocketData } from "@/types/socket-events";
 
@@ -88,7 +88,7 @@ const clients: ClientSocket[] = [];
 
 async function startServer(
   game: StoredGame = seedGame(),
-  options: { recovery?: boolean; timings?: typeof TIMINGS } = {},
+  options: { recovery?: boolean; timings?: typeof TIMINGS; limits?: GameManagerDeps["limits"] } = {},
 ) {
   store = new MemoryStore(game);
   httpServer = createServer();
@@ -102,6 +102,7 @@ async function startServer(
     authenticate: async handshake => (typeof handshake.auth.testUser === "string" ? handshake.auth.testUser : null),
     timings: options.timings ?? TIMINGS,
     sweepIntervalMs: 0,
+    limits: options.limits,
   });
   await new Promise<void>(resolve => httpServer.listen(0, resolve));
   url = `http://localhost:${(httpServer.address() as AddressInfo).port}`;
@@ -316,6 +317,16 @@ describe("game manager (socket integration)", () => {
 
     expect(failed.ok).toBe(false);
     expect(retried.ok).toBe(true);
+  });
+
+  it("counts open connections (used by the deploy guard)", async () => {
+    const player = await client();
+    await client();
+    await wait(20);
+    expect(manager.connectionCount()).toBe(2);
+    player.disconnect();
+    await wait(50);
+    expect(manager.connectionCount()).toBe(1);
   });
 
   it("rejects invalid payloads without crashing", async () => {
@@ -537,5 +548,51 @@ describe("game manager with connection state recovery", () => {
       chosenIndex: 1,
     });
     expect(ack.ok).toBe(false);
+  });
+});
+
+describe("game manager abuse limits", () => {
+  afterEach(async () => {
+    await stopServer();
+  });
+
+  it("refuses new teams once the game is full, but lets an existing team back in", async () => {
+    await startServer(seedGame(), { limits: { maxTeamsPerGame: 2 } });
+    const a = await client();
+    expect((await join(a, "A")).ok).toBe(true);
+    expect((await join(await client(), "B")).ok).toBe(true);
+
+    expect(await join(await client(), "C")).toMatchObject({ ok: false, code: "full" });
+
+    a.disconnect();
+    await wait(50);
+    expect((await join(await client(), "A")).ok).toBe(true);
+  });
+
+  it("drops events beyond the per-connection limit", async () => {
+    await startServer(seedGame(), { limits: { eventsPerWindow: 2, eventWindowMs: 60_000 } });
+    const player = await client();
+    expect((await join(player, "A")).ok).toBe(true);
+    expect((await join(player, "A")).ok).toBe(true);
+
+    expect(await join(player, "A")).toMatchObject({ ok: false, code: "server-error" });
+  });
+
+  it("refuses connections beyond the per-IP limit", async () => {
+    await startServer(seedGame(), { limits: { maxConnectionsPerIp: 1 } });
+    await client();
+    await expect(client()).rejects.toThrow();
+  });
+
+  it("remembers unknown join codes instead of querying storage each time", async () => {
+    await startServer(seedGame());
+    const spy = vi.spyOn(store, "loadByJoinCode");
+    const player = await client();
+    const probe = () => player.timeout(1500).emitWithAck("game:join", { joinCode: "NOPE99", teamName: "X" });
+
+    expect(await probe()).toMatchObject({ ok: false, code: "not-found" });
+    expect(await probe()).toMatchObject({ ok: false, code: "not-found" });
+
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

@@ -23,6 +23,7 @@ import {
 import { answerPayloadSchema, handoffPayloadSchema, joinCodePayloadSchema, joinPayloadSchema, timeSyncPayloadSchema } from "./schemas";
 import { ANSWER_TIME_MS, CATEGORY_TIME_MS, READ_TIME_MS } from "./events";
 import type { GameStore } from "./game-store";
+import { clientIp, createRateLimiter } from "@/lib/rate-limit";
 import type {
   AnswerAck,
   ClientToServerEvents,
@@ -53,7 +54,24 @@ export interface GameManagerDeps {
   idleTimeoutMs?: number;
   /** Idle time after which a finished game is evicted from memory. */
   finishedTimeoutMs?: number;
+  /** Abuse limits; defaults suit a real party (see DEFAULT_LIMITS). */
+  limits?: Partial<typeof DEFAULT_LIMITS>;
 }
+
+/**
+ * The join code is shown on the TV, so anyone in (or near) the room can use it: these caps keep
+ * a script from flooding a game with teams or the server with events and Firestore reads.
+ * Connections are counted per IP generously, because a whole party often shares one Wi-Fi.
+ */
+export const DEFAULT_LIMITS = {
+  maxTeamsPerGame: 50,
+  /** Events a single connection may send per window. Normal play is a handful per question. */
+  eventsPerWindow: 40,
+  eventWindowMs: 10_000,
+  maxConnectionsPerIp: 200,
+  /** How long an unknown join code is remembered, so probing codes does not cost a Firestore read each. */
+  unknownCodeTtlMs: 10_000,
+};
 
 export interface GameManager {
   activeGameCount(): number;
@@ -77,6 +95,7 @@ interface ActiveGame {
 
 const ERROR_GENERIC = "Errore del server, riprova tra qualche secondo.";
 const ERROR_NOT_FOUND = "Partita non trovata";
+const ERROR_RATE_LIMITED = "Troppe richieste: riprova tra qualche secondo.";
 const MESSAGE_REPLACED = "La tua squadra è stata ripresa da un altro dispositivo.";
 
 function roomOf(joinCode: string) {
@@ -94,9 +113,13 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
   const idleTimeoutMs = deps.idleTimeoutMs ?? 2 * 60 * 60 * 1000;
   const finishedTimeoutMs = deps.finishedTimeoutMs ?? 30 * 60 * 1000;
 
+  const limits = { ...DEFAULT_LIMITS, ...deps.limits };
   const activeGames = new Map<string, ActiveGame>();
+  const unknownCodes = new Map<string, number>();
+  const connectionsPerIp = new Map<string, number>();
   const loading = new Map<string, Promise<ActiveGame | null>>();
   const pendingWrites = new Set<Promise<void>>();
+  const eventLimiter = createRateLimiter({ limit: limits.eventsPerWindow, windowMs: limits.eventWindowMs });
 
   // ---------- helpers ----------
 
@@ -171,6 +194,11 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
    */
   function safe<A extends unknown[]>(socket: GameSocket, event: string, handler: (...args: A) => unknown) {
     return async (...args: A) => {
+      if (!eventLimiter.hit(socket.id)) {
+        const ack = args[args.length - 1];
+        if (typeof ack === "function") ack({ ok: false, code: "server-error", error: ERROR_RATE_LIMITED, reason: "rate-limited" });
+        return;
+      }
       try {
         await handler(...args);
       } catch (err) {
@@ -223,15 +251,28 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
     };
   }
 
+  function rememberUnknown(joinCode: string) {
+    const now = Date.now();
+    // Bounded: drop expired entries before the map can grow under a probing script.
+    if (unknownCodes.size > 10_000) for (const [code, until] of unknownCodes) if (until <= now) unknownCodes.delete(code);
+    if (unknownCodes.size <= 10_000) unknownCodes.set(joinCode, now + limits.unknownCodeTtlMs);
+  }
+
   /** Returns the in-memory game, loading it once from storage if needed (concurrent callers share the load). */
   async function getOrLoadGame(joinCode: string): Promise<ActiveGame | null> {
     const existing = activeGames.get(joinCode);
     if (existing) return existing;
+    const unknownUntil = unknownCodes.get(joinCode);
+    if (unknownUntil !== undefined) {
+      if (unknownUntil > Date.now()) return null;
+      unknownCodes.delete(joinCode);
+    }
 
     let pending = loading.get(joinCode);
     if (!pending) {
       pending = loadGame(joinCode)
         .then(game => {
+          if (!game) rememberUnknown(joinCode);
           if (game && !activeGames.has(joinCode)) activeGames.set(joinCode, game);
           return activeGames.get(joinCode) ?? null;
         })
@@ -329,6 +370,20 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
 
   // ---------- connection handling ----------
 
+  io.use((socket, next) => {
+    const forwarded = clientIp(socket.handshake.headers);
+    const ip = forwarded === "unknown" ? socket.handshake.address : forwarded;
+    const count = connectionsPerIp.get(ip) ?? 0;
+    if (count >= limits.maxConnectionsPerIp) return next(new Error("Troppe connessioni"));
+    connectionsPerIp.set(ip, count + 1);
+    socket.once("disconnect", () => {
+      const left = (connectionsPerIp.get(ip) ?? 1) - 1;
+      if (left > 0) connectionsPerIp.set(ip, left);
+      else connectionsPerIp.delete(ip);
+    });
+    next();
+  });
+
   io.use(async (socket, next) => {
     try {
       socket.data.userId = await deps.authenticate({ headers: socket.handshake.headers, auth: socket.handshake.auth ?? {} });
@@ -409,6 +464,9 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
       }
       // A finished game can still be rejoined (to watch the final ranking), but not by new teams.
       if (!team && game.runtime.phase === "finished") return reply({ ok: false, code: "finished", error: "La partita è terminata." });
+      if (!team && game.runtime.teams.size >= limits.maxTeamsPerGame) {
+        return reply({ ok: false, code: "full", error: "La partita è al completo." });
+      }
 
       // A socket switching team or game releases its previous team first.
       if (socket.data.teamId && (socket.data.joinCode !== joinCode || socket.data.teamId !== team?.id)) releaseSocket(socket);
@@ -593,6 +651,7 @@ export function createGameManager(io: IO, deps: GameManagerDeps): GameManager {
     }));
 
     socket.on("disconnect", () => {
+      eventLimiter.reset(socket.id);
       try {
         const { joinCode } = socket.data;
         const game = joinCode ? activeGames.get(joinCode) : undefined;

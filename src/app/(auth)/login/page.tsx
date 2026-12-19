@@ -26,7 +26,7 @@ export default function LoginPage() {
       });
 
       if (result?.error) {
-        setError("Email o password non validi");
+        setError("Email o password non validi. Dopo troppi tentativi l'accesso resta bloccato per 15 minuti.");
       } else {
         router.push("/dashboard");
       }

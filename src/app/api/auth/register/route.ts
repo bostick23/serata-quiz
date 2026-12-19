@@ -5,16 +5,43 @@ import { usersCol, uniqueEmailsCol, verificationTokensCol } from "@/lib/firebase
 import { hashPassword } from "@/lib/auth/helpers";
 import { generateCode, sendVerificationEmail } from "@/lib/email";
 import { inCooldown, latestCodeCreatedAt } from "@/lib/auth/one-time-code";
+import { displayNameSchema, emailSchema, passwordSchema } from "@/lib/auth/validation";
+import { authRateLimiter, tooManyRequests } from "@/lib/auth/rate-limits";
+import { clientIp } from "@/lib/rate-limit";
 import { Timestamp } from "firebase-admin/firestore";
 
 const registerSchema = z.object({
-  email: z.string().email("Email non valida"),
-  password: z.string().min(6, "La password deve avere almeno 6 caratteri"),
-  displayName: z.string().min(2, "Il nome deve avere almeno 2 caratteri"),
+  email: emailSchema,
+  password: passwordSchema,
+  displayName: displayNameSchema,
 });
+
+const CODE_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * Sends a new code carrying the credentials of this registration: they are applied only
+ * when the code is verified, so whoever does not own the mailbox can never set the password.
+ */
+async function sendCode(userId: string, email: string, displayName: string, passwordHash: string) {
+  const oldTokens = await verificationTokensCol(userId).get();
+  const batch = db.batch();
+  oldTokens.docs.forEach(doc => batch.delete(doc.ref));
+  const code = generateCode();
+  batch.create(verificationTokensCol(userId).doc(), {
+    code,
+    expiresAt: Timestamp.fromDate(new Date(Date.now() + CODE_TTL_MS)),
+    createdAt: Timestamp.now(),
+    passwordHash,
+    displayName,
+  });
+  await batch.commit();
+  await sendVerificationEmail(email, displayName, code);
+}
 
 export async function POST(request: Request) {
   try {
+    if (!authRateLimiter.hit(`register:${clientIp(request.headers)}`)) return tooManyRequests();
+
     const body = await request.json();
     const parsed = registerSchema.safeParse(body);
 
@@ -25,8 +52,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const { email: rawEmail, password, displayName } = parsed.data;
-    const email = rawEmail.toLowerCase().trim();
+    const { email, password, displayName } = parsed.data;
 
     // Check if email already registered
     const emailDoc = await uniqueEmailsCol().doc(email).get();
@@ -37,28 +63,11 @@ export async function POST(request: Request) {
       const existing = userDoc.data();
 
       if (existing && !existing.emailVerified) {
-        // Throttle re-sends: each code allows only a few guesses.
-        if (inCooldown(await latestCodeCreatedAt(verificationTokensCol(userId)), new Date())) {
-          return NextResponse.json({ userId }, { status: 200 });
+        // Throttle re-sends: the code already sent is still valid.
+        if (!inCooldown(await latestCodeCreatedAt(verificationTokensCol(userId)), new Date())) {
+          await sendCode(userId, email, displayName, await hashPassword(password));
         }
-
-        // Re-send verification code
-        const code = generateCode();
-        const expiresAt = Timestamp.fromDate(new Date(Date.now() + 30 * 60 * 1000));
-
-        // Delete old tokens
-        const oldTokens = await verificationTokensCol(userId).get();
-        const batch = db.batch();
-        oldTokens.docs.forEach(doc => batch.delete(doc.ref));
-        await batch.commit();
-
-        await verificationTokensCol(userId).add({
-          code,
-          expiresAt,
-          createdAt: Timestamp.now(),
-        });
-        await sendVerificationEmail(existing.email, existing.displayName, code);
-        return NextResponse.json({ userId }, { status: 200 });
+        return NextResponse.json({ ok: true }, { status: 200 });
       }
 
       return NextResponse.json(
@@ -92,16 +101,9 @@ export async function POST(request: Request) {
       tx.set(emailRef, { userId });
     });
 
-    const code = generateCode();
-    const expiresAt = Timestamp.fromDate(new Date(Date.now() + 30 * 60 * 1000));
-    await verificationTokensCol(userId).add({
-      code,
-      expiresAt,
-      createdAt: Timestamp.now(),
-    });
-    await sendVerificationEmail(email, displayName, code);
+    await sendCode(userId, email, displayName, passwordHash);
 
-    return NextResponse.json({ userId }, { status: 201 });
+    return NextResponse.json({ ok: true }, { status: 201 });
   } catch (error) {
     if (error instanceof Error && error.message === "EMAIL_TAKEN") {
       return NextResponse.json(
